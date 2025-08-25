@@ -1,40 +1,87 @@
 name: CD Pipeline (Deploy to Azure Container Apps)
 
 on:
-  workflow_run:
-    workflows: ["CI Pipeline"]  # Trigger after CI completes
-    types: [completed]
-    branches: [master]  # Deploy only from main branch
 
-jobs:
-  deploy:
-    runs-on: ubuntu-latest
-    steps:
-      # 1. Authenticate with Azure
-      - name: Azure Login
-        uses: azure/login@v1
-        with:
-          creds: ${{ secrets.AZURE_CREDENTIALS }}
+      workflow_run:
+        workflows: ["CI Pipeline"]  # Automatic trigger after CI completes
+        types: [completed]
+        branches: [master, develop, staging]  # Deploy from multiple branches
 
-      # 2. Install/update Azure CLI & Container Apps extension
-      - name: Setup Azure CLI
-        run: |
-          az upgrade --yes
-          az extension add --name containerapp --upgrade
+      workflow_dispatch:  # Manual trigger option
+        inputs:
+          environment:
+            description: 'Target environment (dev/staging/prod)'
+            required: true
+            default: 'staging'
+            type: choice
+            options:
+              - dev
+              - staging
+              - prod
+          image_tag:
+            description: 'Docker image tag to deploy'
+            required: true
+            default: 'latest'
+            deploy:
+                runs-on: ubuntu-latest
+                if: ${{ github.event.workflow_run.conclusion == 'success' || github.event_name == 'workflow_dispatch' }}
 
-      # 3. Deploy to Azure Container Apps
-      - name: Deploy Container App
-        run: |
-          # Update the container image (creates a new revision)
-          az containerapp update \
-            --name ${{ vars.ACA_NAME }} \
-            --resource-group ${{ secrets.CONTAINER_APP_RESOURCE_GROUP }} \
-            --image ${{ secrets.ACR_NAME }}.azurecr.io/demo-app:${{ github.sha }} \
-            --revision-suffix ${{ github.sha }}  
+                steps:
+                  # 1. Checkout code (needed for manual triggers)
+                  - name: Checkout Code
+                    uses: actions/checkout@v3
+                    if: github.event_name == 'workflow_dispatch'
 
-    
-          az containerapp ingress update \
-            --name ${{ vars.ACA_NAME }} \
-            --resource-group ${{ secrets.CONTAINER_APP_RESOURCE_GROUP }} \
-            --target-port 8083 \
-            --type external
+                  # 2. Set deployment variables
+                  - name: Set deployment variables
+                    run: |
+                      if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
+                        echo "ENVIRONMENT=${{ github.event.inputs.environment }}" >> $GITHUB_ENV
+                        echo "IMAGE_TAG=${{ github.event.inputs.image_tag }}" >> $GITHUB_ENV
+                      else
+                        # Auto deployment based on branch
+                        case "${{ github.event.workflow_run.head_branch }}" in
+                          master)
+                            echo "ENVIRONMENT=prod" >> $GITHUB_ENV
+                            ;;
+                          develop)
+                            echo "ENVIRONMENT=staging" >> $GITHUB_ENV
+                            ;;
+                          staging)
+                            echo "ENVIRONMENT=staging" >> $GITHUB_ENV
+                            ;;
+                        esac
+                        echo "IMAGE_TAG=${{ github.event.workflow_run.head_sha }}" >> $GITHUB_ENV
+                      fi
+
+                  # 3. Authenticate with Azure
+                  - name: Azure Login
+                    uses: azure/login@v1
+                    with:
+                      creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+                  # 4. Setup Azure CLI
+                  - name: Setup Azure CLI
+                    run: |
+                      az upgrade --yes
+                      az extension add --name containerapp --upgrade
+
+                  # 5. Deploy to Azure Container Apps
+                  - name: Deploy Container App
+                    run: |
+                      echo "Deploying to environment: $ENVIRONMENT"
+                      echo "Using image tag: $IMAGE_TAG"
+                      
+                      # Update the container image (creates a new revision)
+                      az containerapp update \
+                        --name ${{ vars.ACA_NAME }}-$ENVIRONMENT \
+                        --resource-group ${{ secrets.CONTAINER_APP_RESOURCE_GROUP }} \
+                        --image ${{ secrets.ACR_NAME }}.azurecr.io/demo-app:$IMAGE_TAG \
+                        --revision-suffix $IMAGE_TAG
+            
+                      az containerapp ingress update \
+                        --name ${{ vars.ACA_NAME }}-$ENVIRONMENT \
+                        --resource-group ${{ secrets.CONTAINER_APP_RESOURCE_GROUP }} \
+                        --target-port 8080 \
+                        --type external
+

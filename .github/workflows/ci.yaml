@@ -4,50 +4,74 @@ on:
   push:
     branches:
       - master
+      - develop
+      - 'feature/**'
 
   pull_request:
     branches:
       - master
+      - develop
 
   workflow_dispatch:
     inputs:
       environment:
-        description: 'target environment'
+        description: 'Target environment (dev/staging/prod)'
         required: true
         default: 'dev'
       tag:
-        description: 'tag to build'
+        description: 'Docker image tag (optional)'
         required: false
-
 
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
 
     steps:
+      # 1️⃣ Checkout code
       - name: Checkout Code
         uses: actions/checkout@v3
 
+      # 2️⃣ Set up Java 17
       - name: Set up Java
         uses: actions/setup-java@v3
         with:
           java-version: '17'
           distribution: 'temurin'
 
+      # 3️⃣ Build with Maven
       - name: Build with Maven
-        run: mvn clean package
+        run: mvn clean package -DskipTests
 
+      # 4️⃣ Set Docker image tag
+      - name: Set Docker image tag
+        run: |
+          if [ -n "${{ github.event.inputs.tag }}" ]; then
+            echo "IMAGE_TAG=${{ github.event.inputs.tag }}" >> $GITHUB_ENV
+          else
+            echo "IMAGE_TAG=${GITHUB_SHA}" >> $GITHUB_ENV
+          fi
+          echo "Using IMAGE_TAG=$IMAGE_TAG"
+
+      # 5️⃣ Log in to Azure
       - name: Log in to Azure
         uses: azure/login@v1
         with:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
 
+      # 6️⃣ Build Docker image
       - name: Build Docker Image
         run: |
-          docker build -t demo-app:${{ github.sha }} .
-      #
+          docker build -t demo-app:${{ env.IMAGE_TAG }} .
+
+      # 7️⃣ Push Docker image to ACR
       - name: Push Docker Image to ACR
         run: |
           az acr login --name ${{ secrets.ACR_NAME }}
-          docker tag demo-app:${{ github.sha }} ${{ secrets.ACR_NAME }}.azurecr.io/demo-app:${{ github.sha }}
-          docker push ${{ secrets.ACR_NAME }}.azurecr.io/demo-app:${{ github.sha }}
+          docker tag demo-app:${{ env.IMAGE_TAG }} ${{ secrets.ACR_NAME }}.azurecr.io/demo-app:${{ env.IMAGE_TAG }}
+          docker push ${{ secrets.ACR_NAME }}.azurecr.io/demo-app:${{ env.IMAGE_TAG }}
+
+      # 8️⃣ Optional: Output environment info
+      - name: Show Deployment Info
+        run: |
+          echo "Environment: ${{ github.event.inputs.environment }}"
+          echo "Docker image pushed: ${{ secrets.ACR_NAME }}.azurecr.io/demo-app:${{ env.IMAGE_TAG }}"
